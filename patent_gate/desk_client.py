@@ -162,8 +162,8 @@ def page_query(args, keys):
     return urlencode({key: getattr(args, key) for key in keys if getattr(args, key, None) is not None})
 
 
-def preview_result(ticket, output_path):
-    token = ticket.get("handoff_token")
+def preview_result(ticket, output_path, token_key="handoff_token"):
+    token = ticket.get(token_key)
     if token is None:
         return ticket
     if not opaque(token):
@@ -177,7 +177,7 @@ def preview_result(ticket, output_path):
     except BaseException:
         Path(output_path).unlink(missing_ok=True)
         raise
-    return {key: value for key, value in ticket.items() if key != "handoff_token"}
+    return {key: value for key, value in ticket.items() if key != token_key}
 
 
 def token_file(path):
@@ -222,6 +222,31 @@ def parser():
     listing.add_argument("--limit", type=int)
     status = actions.add_parser("status", help="查阅凭证状态")
     status.add_argument("handoff")
+    joint_open = actions.add_parser("joint-open", help="发起审务转交联合范围（JSON 载荷）")
+    joint_open.add_argument("payload")
+    joint_list = actions.add_parser("joint-scopes", help="分页查阅与当前身份相关的联合范围")
+    joint_list.add_argument("--after")
+    joint_list.add_argument("--limit", type=int)
+    joint_consent = actions.add_parser("joint-consent", help="企业负责人确认本企业的联合范围")
+    joint_consent.add_argument("scope")
+    joint_decline = actions.add_parser("joint-decline", help="企业拒绝参与联合范围")
+    joint_decline.add_argument("scope")
+    joint_decline.add_argument("reason")
+    joint_withdraw = actions.add_parser("joint-withdraw", help="窗口确认前撤回本企业联合同意")
+    joint_withdraw.add_argument("scope")
+    joint_withdraw.add_argument("reason")
+    joint_issue = actions.add_parser("joint-issue", help="签发联合交接凭证并写入独占文件")
+    joint_issue.add_argument("payload")
+    joint_issue.add_argument("joint_file", type=Path)
+    joint_receive = actions.add_parser("joint-receive", help="读取联合凭证文件并一次性确认整组案件")
+    joint_receive.add_argument("desk")
+    joint_receive.add_argument("confirmation")
+    joint_receive.add_argument("joint_file", type=Path)
+    joint_status = actions.add_parser("joint-status", help="查阅联合凭证的状态与可见结果")
+    joint_status.add_argument("joint")
+    joint_evidence = actions.add_parser("joint-confirmation", help="按窗口确认编号查阅联合受理整体证据")
+    joint_evidence.add_argument("desk")
+    joint_evidence.add_argument("confirmation")
     return root
 
 
@@ -267,6 +292,46 @@ def run(args):
         if args.receipt_action:
             query += ("&" if query else "") + urlencode({"action": args.receipt_action})
         return client.call("GET", "/v1/receipts" + ("?" + query if query else ""), session=session)
+    if args.action == "joint-open":
+        return client.call("POST", "/v1/joint/scopes", session=session, data=load_payload(args.payload))
+    if args.action == "joint-scopes":
+        query = page_query(args, ("after", "limit"))
+        return client.call("GET", "/v1/joint/scopes" + ("?" + query if query else ""), session=session)
+    if args.action == "joint-consent":
+        return client.call(
+            "POST", address("/v1/joint/scopes/{}/consent", args.scope), session=session, data={},
+        )
+    if args.action == "joint-decline":
+        return client.call(
+            "POST", address("/v1/joint/scopes/{}/decline", args.scope), session=session,
+            data={"reason": args.reason},
+        )
+    if args.action == "joint-withdraw":
+        return client.call(
+            "POST", address("/v1/joint/scopes/{}/withdraw", args.scope), session=session,
+            data={"reason": args.reason},
+        )
+    if args.action == "joint-issue":
+        if args.joint_file.exists() or args.joint_file.is_symlink():
+            raise Problem("joint_file_exists", "联合凭证目标文件已存在")
+        issued = client.call("POST", "/v1/joint/handoffs", session=session,
+                             data=load_payload(args.payload))
+        return preview_result(issued, args.joint_file, token_key="joint_token")
+    if args.action == "joint-receive":
+        data = {
+            "confirmation_id": identifier(args.confirmation, "确认编号"),
+            "joint_token": token_file(args.joint_file),
+        }
+        return client.call("POST", address("/v1/desks/{}/joint-receive", args.desk),
+                           session=session, data=data)
+    if args.action == "joint-status":
+        return client.call("GET", address("/v1/joint/handoffs/{}", args.joint), session=session)
+    if args.action == "joint-confirmation":
+        desk = identifier(args.desk, "窗口")
+        confirmation = identifier(args.confirmation, "确认编号")
+        return client.call(
+            "GET", f"/v1/desks/{desk}/joint-confirmations/{confirmation}", session=session,
+        )
     raise RuntimeError("未知客户端命令")
 
 

@@ -10,11 +10,13 @@ from collections.abc import Mapping
 class Problem(Exception):
     """可公开返回的稳定业务错误。"""
 
-    def __init__(self, code, message, status=400):
+    def __init__(self, code, message, status=400, details=None):
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
+        # 结构化的修正明细（如联合办理中逐案的阻断原因），随错误响应公开。
+        self.details = details
 
 
 def reject(code, message, status=400):

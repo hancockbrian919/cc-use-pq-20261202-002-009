@@ -13,12 +13,14 @@ from .storage import Database
 def local_fixture():
     factories = {
         "sample-factory": ("新轮样品厂", "enterprise"),
+        "joint-demo-factory": ("联办合成厂", "enterprise"),
         "sample-agency": ("样式事务所", "agency"),
         "sample-center": ("模拟预审中心", "service"),
         "sample-court": ("模拟审务站", "service"),
     }
     participants = (
         ("factory-owner", "sample-factory", "样品厂负责人", "controller"),
+        ("joint-demo-owner", "joint-demo-factory", "联办厂负责人", "controller"),
         ("agency-agent", "sample-agency", "受托代理员", "agent"),
         ("center-clerk", "sample-center", "快维中心经办人", "clerk"),
         ("court-clerk", "sample-court", "审务站经办人", "clerk"),
@@ -109,9 +111,95 @@ def run_scenario(service, passwords):
     require(company_receipts == outcomes, "企业审计员未取得完整回执")
     require(historical_receipts == outcomes, "撤销授权后经办历史未保留")
     require(chain["valid"], "审计链完整性检查失败")
+    joint = run_joint_scenario(service, passwords)
     return {
         "case": case, "receipts": outcomes, "delegation_state": "revoked",
-        "registry_audit": chain,
+        "registry_audit": chain, "joint": joint,
+    }
+
+
+def run_joint_scenario(service, passwords):
+    """两家合成企业的两件外观案件经联合范围确认后一次性审务转交。"""
+    owner_a = verified(service, "factory-owner", passwords["factory-owner"])
+    owner_b = verified(service, "joint-demo-owner", passwords["joint-demo-owner"])
+    agent = verified(service, "agency-agent", passwords["agency-agent"])
+    center = verified(service, "center-clerk", passwords["center-clerk"])
+    court = verified(service, "court-clerk", passwords["court-clerk"])
+
+    mediated = []
+    for case_id, owner in (("joint-design-a", owner_a), ("joint-design-b", owner_b)):
+        service.open_case(owner, {
+            "id": case_id, "title": f"同一争议联合外观 {case_id}",
+            "region": "sample-county",
+            "document_digest": hashlib.sha256(f"joint-drawing-{case_id}".encode()).hexdigest(),
+        })
+        pre = service.issue(owner, {
+            "request_id": f"joint-pre-{case_id}", "case_id": case_id, "revision": 1,
+            "desk": "file-window",
+        })
+        service.redeem(center, "file-window", {
+            "confirmation_id": f"joint-pre-confirm-{case_id}",
+            "handoff_token": pre["handoff_token"],
+        })
+        med = service.issue(owner, {
+            "request_id": f"joint-med-{case_id}", "case_id": case_id, "revision": 2,
+            "desk": "mediation-window",
+        })
+        service.redeem(center, "mediation-window", {
+            "confirmation_id": f"joint-med-confirm-{case_id}",
+            "handoff_token": med["handoff_token"],
+        })
+        mediated.append(service.look_up_case(owner, case_id, {}))
+
+    grant_a = service.offer_delegation(owner_a, "joint-design-a", {
+        "id": "joint-mandate-a", "agent": "agency-agent",
+        "scopes": ["court_referral"], "expires_at": service.now() + 900,
+    })
+    service.accept_delegation(agent, grant_a["id"], {})
+    grant_b = service.offer_delegation(owner_b, "joint-design-b", {
+        "id": "joint-mandate-b", "agent": "agency-agent",
+        "scopes": ["court_referral"], "expires_at": service.now() + 900,
+    })
+    service.accept_delegation(agent, grant_b["id"], {})
+
+    scope = service.joint_open_scope(agent, {
+        "request_id": "joint-demo-scope", "desk": "court-window",
+        "items": [
+            {"case_id": "joint-design-a", "revision": mediated[0]["revision"],
+             "delegation": grant_a["id"]},
+            {"case_id": "joint-design-b", "revision": mediated[1]["revision"],
+             "delegation": grant_b["id"]},
+        ],
+    })
+    service.joint_consent(owner_a, scope["id"], {})
+    service.joint_consent(owner_b, scope["id"], {})
+    issued = service.joint_issue(agent, {
+        "request_id": "joint-demo-issue", "scope_id": scope["id"],
+    })
+    confirmation = {"confirmation_id": "joint-demo-confirm-1",
+                    "joint_token": issued["joint_token"]}
+    result = service.joint_redeem(court, "court-window", confirmation)
+    replay = service.joint_redeem(court, "court-window", confirmation)
+    require(replay == result, "联合确认重试未返回同一批原回执")
+    require(len(result["receipts"]) == 2, "联合办理应产生两件合法收件事实")
+    require(all(r["resulting_phase"] == "referred" for r in result["receipts"]),
+            "联合案件未同时进入审务转交阶段")
+    company_a = service.receipt_index(owner_a, {"case": "joint-design-a"})["items"]
+    company_b = service.receipt_index(owner_b, {"case": "joint-design-b"})["items"]
+    require([r["case_id"] for r in company_a if r["action"] == "court_referral"]
+            == ["joint-design-a"], "甲企业看到了不属于本企业的联合回执")
+    require([r["case_id"] for r in company_b if r["action"] == "court_referral"]
+            == ["joint-design-b"], "乙企业看到了不属于本企业的联合回执")
+    evidence = service.joint_confirmation_view(
+        court, "court-window", "joint-demo-confirm-1", {})
+    require(evidence["receipts"] == result["receipts"], "窗口整体证据与兑付结果不一致")
+    require(service.inspect()["audit"]["valid"], "联合演示后审计链校验失败")
+    return {
+        "scope_id": scope["id"], "joint_id": issued["joint"]["id"],
+        "confirmation_id": "joint-demo-confirm-1",
+        "receipt_sequences": [r["sequence"] for r in result["receipts"]],
+        "retry_returns_original": True,
+        "enterprise_isolation": ["joint-design-a", "joint-design-b"],
     }
 
 

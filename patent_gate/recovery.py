@@ -130,6 +130,10 @@ def freeze_restored_authority(staged, now):
             """UPDATE handoffs SET state = 'canceled', changed_at = ?, cancel_reason = 'recovery'
                WHERE state = 'issued'""", (now,),
         )
+        connection.execute(
+            """UPDATE joint_handoffs SET state = 'canceled', changed_at = ?, cancel_reason = 'recovery'
+               WHERE state = 'issued'""", (now,),
+        )
         connection.execute("DELETE FROM signin_attempts")
         for row in connection.execute("SELECT id FROM organisations ORDER BY id"):
             audit.append(connection, now, "registry", "backup_restored", row["id"],

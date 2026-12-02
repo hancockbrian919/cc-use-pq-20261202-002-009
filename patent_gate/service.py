@@ -3,7 +3,7 @@
 from dataclasses import asdict
 import time
 
-from . import audit, cases, delegations, evidence, handoffs, identity, receipts, registry, worklists
+from . import audit, cases, delegations, evidence, handoffs, identity, joint, receipts, registry, worklists
 from .contracts import MAX_TIMESTAMP, Problem, exact_object, identifier, integer, missing, unauthorized
 
 
@@ -168,6 +168,66 @@ class Service:
         return self.authenticated(
             token, lambda cx, now, actor: handoffs.redeem(cx, now, actor, desk_id, data),
             write=True,
+        )
+
+    # --- 审务转交联合办理 -------------------------------------------------
+
+    def joint_open_scope(self, token, data):
+        return self.authenticated(
+            token, lambda cx, now, actor: joint.open_scope(cx, now, actor, data), write=True,
+        )
+
+    def joint_scope_index(self, token, query):
+        exact_object(query, optional=("after", "limit"))
+        after = identifier(query["after"], "游标") if "after" in query else ""
+        limit = integer(query.get("limit", 40), "页大小", low=1, high=100)
+        return self.authenticated(
+            token, lambda cx, now, actor: joint.scope_index(cx, now, actor, after, limit),
+        )
+
+    def joint_scope_status(self, token, scope_id, query):
+        exact_object(query)
+        return self.authenticated(
+            token, lambda cx, now, actor: joint.scope_status(cx, now, actor, scope_id),
+        )
+
+    def joint_consent(self, token, scope_id, data):
+        exact_object(data)
+        return self.authenticated(
+            token, lambda cx, now, actor: joint.consent(cx, now, actor, scope_id, data), write=True,
+        )
+
+    def joint_decline(self, token, scope_id, data):
+        return self.authenticated(
+            token, lambda cx, now, actor: joint.decline(cx, now, actor, scope_id, data), write=True,
+        )
+
+    def joint_withdraw(self, token, scope_id, data):
+        return self.authenticated(
+            token, lambda cx, now, actor: joint.withdraw(cx, now, actor, scope_id, data), write=True,
+        )
+
+    def joint_issue(self, token, data):
+        return self.authenticated(
+            token, lambda cx, now, actor: joint.issue(cx, now, actor, data, self.key), write=True,
+        )
+
+    def joint_status(self, token, joint_id, query):
+        exact_object(query)
+        return self.authenticated(
+            token, lambda cx, now, actor: joint.joint_status(cx, now, actor, joint_id),
+        )
+
+    def joint_redeem(self, token, desk_id, data):
+        return self.authenticated(
+            token, lambda cx, now, actor: joint.redeem(cx, now, actor, desk_id, data), write=True,
+        )
+
+    def joint_confirmation_view(self, token, desk_id, confirmation_id, query):
+        exact_object(query)
+        return self.authenticated(
+            token,
+            lambda cx, now, actor: joint.confirmation_view(cx, now, actor, desk_id, confirmation_id),
         )
 
     def receipt(self, token, sequence, query):

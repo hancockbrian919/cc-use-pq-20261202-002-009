@@ -6,7 +6,7 @@ import sqlite3
 
 from .contracts import Problem
 
-VERSION = 1
+VERSION = 2
 SCHEMA = """
 CREATE TABLE organisations (
     id TEXT PRIMARY KEY,
@@ -99,6 +99,7 @@ CREATE TABLE handoffs (
     desk_organisation TEXT NOT NULL REFERENCES organisations(id),
     action TEXT NOT NULL,
     delegation TEXT REFERENCES delegations(id),
+    joint_id TEXT REFERENCES joint_handoffs(id),
     document_digest TEXT NOT NULL,
     secret_digest TEXT NOT NULL UNIQUE,
     state TEXT NOT NULL CHECK (state IN ('issued','consumed','canceled')),
@@ -112,6 +113,7 @@ CREATE INDEX handoff_by_case ON handoffs(case_id, state, expires_at);
 CREATE INDEX handoff_by_session ON handoffs(session_id, state, expires_at);
 CREATE INDEX handoff_by_delegation ON handoffs(delegation, state, expires_at);
 CREATE INDEX handoff_by_desk ON handoffs(desk, state, expires_at);
+CREATE INDEX handoff_by_joint ON handoffs(joint_id, state);
 CREATE TABLE receipts (
     sequence INTEGER PRIMARY KEY,
     handoff TEXT NOT NULL UNIQUE REFERENCES handoffs(id),
@@ -157,6 +159,90 @@ CREATE TABLE audit_audience (
     organisation TEXT NOT NULL REFERENCES organisations(id),
     PRIMARY KEY(organisation, audit_sequence)
 ) WITHOUT ROWID;
+CREATE TABLE joint_scopes (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    command_digest TEXT NOT NULL,
+    actor TEXT NOT NULL REFERENCES people(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    person_epoch INTEGER NOT NULL,
+    desk TEXT NOT NULL REFERENCES desks(id),
+    desk_organisation TEXT NOT NULL REFERENCES organisations(id),
+    action TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('open','issued','consumed','canceled')),
+    created_at INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL,
+    UNIQUE(actor, request_id)
+);
+CREATE INDEX joint_scope_by_actor ON joint_scopes(actor, state);
+CREATE INDEX joint_scope_by_desk_org ON joint_scopes(desk_organisation, state);
+CREATE TABLE joint_scope_items (
+    scope TEXT NOT NULL REFERENCES joint_scopes(id),
+    position INTEGER NOT NULL,
+    case_id TEXT NOT NULL REFERENCES cases(id),
+    revision INTEGER NOT NULL,
+    delegation TEXT REFERENCES delegations(id),
+    PRIMARY KEY (scope, case_id)
+) WITHOUT ROWID;
+CREATE INDEX joint_item_by_case ON joint_scope_items(case_id, scope);
+CREATE TABLE joint_consents (
+    scope TEXT NOT NULL REFERENCES joint_scopes(id),
+    enterprise TEXT NOT NULL REFERENCES organisations(id),
+    controller TEXT NOT NULL REFERENCES people(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    person_epoch INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('confirmed','withdrawn','declined')),
+    bindings_digest TEXT NOT NULL,
+    reason TEXT,
+    confirmed_at INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL,
+    PRIMARY KEY (scope, enterprise)
+) WITHOUT ROWID;
+CREATE TABLE joint_consent_items (
+    scope TEXT NOT NULL,
+    enterprise TEXT NOT NULL,
+    case_id TEXT NOT NULL REFERENCES cases(id),
+    case_revision INTEGER NOT NULL,
+    document_digest TEXT NOT NULL,
+    PRIMARY KEY (scope, case_id)
+) WITHOUT ROWID;
+CREATE INDEX joint_consent_item_by_case ON joint_consent_items(case_id, scope);
+CREATE TABLE joint_handoffs (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL REFERENCES joint_scopes(id),
+    request_id TEXT NOT NULL,
+    command_digest TEXT NOT NULL,
+    actor TEXT NOT NULL REFERENCES people(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    person_epoch INTEGER NOT NULL,
+    desk TEXT NOT NULL REFERENCES desks(id),
+    desk_organisation TEXT NOT NULL REFERENCES organisations(id),
+    action TEXT NOT NULL,
+    secret_digest TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL CHECK (state IN ('issued','consumed','canceled')),
+    confirmation_id TEXT,
+    issued_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL CHECK (expires_at > issued_at),
+    changed_at INTEGER NOT NULL,
+    cancel_reason TEXT,
+    UNIQUE(actor, request_id)
+);
+CREATE INDEX joint_handoff_by_scope ON joint_handoffs(scope, state);
+CREATE INDEX joint_handoff_by_desk ON joint_handoffs(desk, state, expires_at);
+CREATE TABLE joint_confirmations (
+    id TEXT PRIMARY KEY,
+    joint TEXT NOT NULL UNIQUE REFERENCES joint_handoffs(id),
+    desk TEXT NOT NULL REFERENCES desks(id),
+    confirmation_id TEXT NOT NULL,
+    confirmation_digest TEXT NOT NULL,
+    clerk TEXT NOT NULL REFERENCES people(id),
+    clerk_organisation TEXT NOT NULL REFERENCES organisations(id),
+    receipt_sequences TEXT NOT NULL,
+    evidence_digest TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    UNIQUE(desk, confirmation_id)
+);
+CREATE INDEX joint_confirmation_by_clerk ON joint_confirmations(clerk, received_at);
 CREATE TRIGGER receipts_no_update BEFORE UPDATE ON receipts
 BEGIN SELECT RAISE(ABORT, 'receipt is immutable'); END;
 CREATE TRIGGER receipts_no_delete BEFORE DELETE ON receipts
@@ -166,6 +252,108 @@ BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
 CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit
 BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
 """
+
+# 版本 1 数据库升级到版本 2：新增联合办理表，并为既有交接凭证补上联合归属列。
+JOINT_MIGRATION = """
+CREATE TABLE joint_scopes (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    command_digest TEXT NOT NULL,
+    actor TEXT NOT NULL REFERENCES people(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    person_epoch INTEGER NOT NULL,
+    desk TEXT NOT NULL REFERENCES desks(id),
+    desk_organisation TEXT NOT NULL REFERENCES organisations(id),
+    action TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('open','issued','consumed','canceled')),
+    created_at INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL,
+    UNIQUE(actor, request_id)
+);
+CREATE INDEX joint_scope_by_actor ON joint_scopes(actor, state);
+CREATE INDEX joint_scope_by_desk_org ON joint_scopes(desk_organisation, state);
+CREATE TABLE joint_scope_items (
+    scope TEXT NOT NULL REFERENCES joint_scopes(id),
+    position INTEGER NOT NULL,
+    case_id TEXT NOT NULL REFERENCES cases(id),
+    revision INTEGER NOT NULL,
+    delegation TEXT REFERENCES delegations(id),
+    PRIMARY KEY (scope, case_id)
+) WITHOUT ROWID;
+CREATE INDEX joint_item_by_case ON joint_scope_items(case_id, scope);
+CREATE TABLE joint_consents (
+    scope TEXT NOT NULL REFERENCES joint_scopes(id),
+    enterprise TEXT NOT NULL REFERENCES organisations(id),
+    controller TEXT NOT NULL REFERENCES people(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    person_epoch INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('confirmed','withdrawn','declined')),
+    bindings_digest TEXT NOT NULL,
+    reason TEXT,
+    confirmed_at INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL,
+    PRIMARY KEY (scope, enterprise)
+) WITHOUT ROWID;
+CREATE TABLE joint_consent_items (
+    scope TEXT NOT NULL,
+    enterprise TEXT NOT NULL,
+    case_id TEXT NOT NULL REFERENCES cases(id),
+    case_revision INTEGER NOT NULL,
+    document_digest TEXT NOT NULL,
+    PRIMARY KEY (scope, case_id)
+) WITHOUT ROWID;
+CREATE INDEX joint_consent_item_by_case ON joint_consent_items(case_id, scope);
+CREATE TABLE joint_handoffs (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL REFERENCES joint_scopes(id),
+    request_id TEXT NOT NULL,
+    command_digest TEXT NOT NULL,
+    actor TEXT NOT NULL REFERENCES people(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    person_epoch INTEGER NOT NULL,
+    desk TEXT NOT NULL REFERENCES desks(id),
+    desk_organisation TEXT NOT NULL REFERENCES organisations(id),
+    action TEXT NOT NULL,
+    secret_digest TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL CHECK (state IN ('issued','consumed','canceled')),
+    confirmation_id TEXT,
+    issued_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL CHECK (expires_at > issued_at),
+    changed_at INTEGER NOT NULL,
+    cancel_reason TEXT,
+    UNIQUE(actor, request_id)
+);
+CREATE INDEX joint_handoff_by_scope ON joint_handoffs(scope, state);
+CREATE INDEX joint_handoff_by_desk ON joint_handoffs(desk, state, expires_at);
+CREATE TABLE joint_confirmations (
+    id TEXT PRIMARY KEY,
+    joint TEXT NOT NULL UNIQUE REFERENCES joint_handoffs(id),
+    desk TEXT NOT NULL REFERENCES desks(id),
+    confirmation_id TEXT NOT NULL,
+    confirmation_digest TEXT NOT NULL,
+    clerk TEXT NOT NULL REFERENCES people(id),
+    clerk_organisation TEXT NOT NULL REFERENCES organisations(id),
+    receipt_sequences TEXT NOT NULL,
+    evidence_digest TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    UNIQUE(desk, confirmation_id)
+);
+CREATE INDEX joint_confirmation_by_clerk ON joint_confirmations(clerk, received_at);
+ALTER TABLE handoffs ADD COLUMN joint_id TEXT REFERENCES joint_handoffs(id);
+CREATE INDEX handoff_by_joint ON handoffs(joint_id, state);
+"""
+
+
+def execute_statement_script(connection, schema):
+    """按完整语句逐段执行，避免 executescript 隐式提交已取得的事务锁。"""
+    statement = ""
+    for line in schema.splitlines():
+        statement += line + "\n"
+        if sqlite3.complete_statement(statement):
+            connection.execute(statement)
+            statement = ""
+    if statement.strip():
+        connection.execute(statement)
 
 
 class Database:
@@ -193,15 +381,13 @@ class Database:
             # executescript 在版本检查前单独完成，避免隐式提交已取得的锁。
             connection.execute("BEGIN IMMEDIATE")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, VERSION):
+            if version not in (0, 1, VERSION):
                 raise RuntimeError(f"不支持数据库版本 {version}")
             if version == 0:
-                statement = ""
-                for line in SCHEMA.splitlines():
-                    statement += line + "\n"
-                    if sqlite3.complete_statement(statement):
-                        connection.execute(statement)
-                        statement = ""
+                execute_statement_script(connection, SCHEMA)
+                connection.execute(f"PRAGMA user_version = {VERSION}")
+            elif version == 1:
+                execute_statement_script(connection, JOINT_MIGRATION)
                 connection.execute(f"PRAGMA user_version = {VERSION}")
             connection.commit()
         finally:

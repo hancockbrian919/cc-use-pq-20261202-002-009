@@ -61,6 +61,16 @@ ROUTES = (
     route("GET", f"/v1/handoffs/{PATH_ID}", "handoff_status"),
     route("POST", f"/v1/handoffs/{PATH_ID}/cancel", "cancel_handoff"),
     route("POST", f"/v1/desks/{PATH_ID}/receive", "redeem"),
+    route("POST", "/v1/joint/scopes", "joint_open_scope", created=True),
+    route("GET", "/v1/joint/scopes", "joint_scope_index", string_cursor=True),
+    route("GET", f"/v1/joint/scopes/{PATH_ID}", "joint_scope_status"),
+    route("POST", f"/v1/joint/scopes/{PATH_ID}/consent", "joint_consent"),
+    route("POST", f"/v1/joint/scopes/{PATH_ID}/decline", "joint_decline"),
+    route("POST", f"/v1/joint/scopes/{PATH_ID}/withdraw", "joint_withdraw"),
+    route("POST", "/v1/joint/handoffs", "joint_issue", created=True),
+    route("GET", f"/v1/joint/handoffs/{PATH_ID}", "joint_status"),
+    route("POST", f"/v1/desks/{PATH_ID}/joint-receive", "joint_redeem"),
+    route("GET", f"/v1/desks/{PATH_ID}/joint-confirmations/{PATH_ID}", "joint_confirmation_view"),
     route("GET", "/v1/receipts/([0-9]{1,19})", "receipt", number_argument=True),
     route("GET", "/v1/receipts", "receipt_index"),
     route("POST", "/v1/receipts/export", "export_receipts"),
@@ -194,7 +204,10 @@ class Handler(BaseHTTPRequestHandler):
             result = getattr(self.server.service, entry.operation)(*args, *arguments, data)
             return (201 if entry.created else 200), {"data": result}, None
         except Problem as exc:
-            return exc.status, {"error": {"code": exc.code, "message": exc.message}}, getattr(exc, "allow", None)
+            error = {"code": exc.code, "message": exc.message}
+            if exc.details is not None:
+                error["details"] = exc.details
+            return exc.status, {"error": error}, getattr(exc, "allow", None)
         except socket.timeout:
             return 408, {"error": {"code": "request_timeout", "message": "读取请求超时"}}, None
         except Exception as exc:

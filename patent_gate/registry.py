@@ -3,7 +3,7 @@
 import os
 import stat
 
-from . import audit, cases, handoffs, identity
+from . import audit, cases, handoffs, identity, joint
 from .contracts import Problem, exact_object, identifier, integer, parse_json, reject
 
 MANIFEST_LIMIT = 1_048_576
@@ -66,6 +66,7 @@ def activate(cx, now, resource, id_value, state):
         reject("invalid_resource", "登记对象类型不合法")
     if result["changed"] and not state:
         result["canceled_handoffs"] = handoffs.cancel_for_closure(cx, now, **scope)
+        result["canceled_joints"] = joint.cancel_for_closure(cx, now, **scope)
     return result
 
 
